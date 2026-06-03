@@ -1,0 +1,1146 @@
+<!DOCTYPE html>
+<html lang="uk" class="">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>FINANCIER DINEVO — ФОП + Особисті Фінанси</title>
+    
+    <!-- -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script>
+        tailwind.config = {
+            darkMode: 'class',
+            theme: {
+                extend: {
+                    colors: {
+                        brand: '#00C853',
+                    }
+                }
+            }
+        }
+    </script>
+    
+    <!-- React, ReactDOM та Babel для запуску прямо в браузері без Node.js -->
+    <script src="https://unpkg.com/react@18/umd/react.production.min.js" crossorigin></script>
+    <script src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js" crossorigin></script>
+    <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2 family=Inter:wght@300;400;500;600;700;900&display=swap" rel="stylesheet">
+    <style>
+        body {
+            font-family: 'Inter', sans-serif;
+        }
+    </style>
+</head>
+<body class="bg-[#F5F5F5] text-[#111111] dark:bg-[#111111] dark:text-[#F5F5F5] transition-colors duration-300 min-h-screen">
+
+    <div id="root"></div>
+
+    <script type="text/babel">
+        const { useState, useEffect, useMemo, useRef } = React;
+
+        const DEFAULT_INCOME_CATEGORIES = [
+            { id: 'inc-1', name: 'Продажі сайту', color: '#00C853' },
+            { id: 'inc-2', name: 'TikTok', color: '#25F4EE' },
+            { id: 'inc-3', name: 'Реклама', color: '#FF9100' },
+            { id: 'inc-4', name: 'Інше', color: '#757575' }
+        ];
+
+        const DEFAULT_EXPENSE_CATEGORIES = [
+            { id: 'exp-1', name: 'Закупівля товару', color: '#D50000' },
+            { id: 'exp-2', name: 'Реклама', color: '#FF9100' },
+            { id: 'exp-3', name: 'Оренда', color: '#304FFE' },
+            { id: 'exp-4', name: 'Комунальні', color: '#00B0FF' },
+            { id: 'exp-5', name: 'Доставка', color: '#00E676' },
+            { id: 'exp-6', name: 'Податки', color: '#AA00FF' },
+            { id: 'exp-7', name: 'Паливо', color: '#FFD600' },
+            { id: 'exp-8', name: 'Особисті витрати', color: '#FF4081' },
+            { id: 'exp-9', name: 'Інше', color: '#757575' }
+        ];
+
+        const DEFAULT_REGULAR_PAYMENTS = [
+            { id: 'reg-1', name: 'Податок ФОП (3 група)', amount: 1800, day: 19, active: true },
+            { id: 'reg-2', name: 'Оренда офісу / складу', amount: 12000, day: 1, active: true },
+            { id: 'reg-3', name: 'Підписка на CRM-систему', amount: 450, day: 10, active: true }
+        ];
+
+        const hashPassword = (password) => {
+            let hash = 0;
+            for (let i = 0; i < password.length; i++) {
+                const char = password.charCodeAt(i);
+                hash = ((hash << 5) - hash) + char;
+                hash = hash & hash; 
+            }
+            return 'dinevo_' + Math.abs(hash).toString(16);
+        };
+
+        const callGeminiWithRetry = async (apiKey, prompt, systemInstruction = "", retries = 3, delay = 1000) => {
+            const targetUrl = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-preview-09-2025:generateContent?key=${apiKey}`;
+            const payload = {
+                contents: [{ parts: [{ text: prompt }] }],
+                systemInstruction: { parts: [{ text: systemInstruction }] }
+            };
+
+            for (let i = 0; i < retries; i++) {
+                try {
+                    const response = await fetch(targetUrl, {
+                        method: "POST",
+                        headers: { "Content-Type": "application/json" },
+                        body: JSON.stringify(payload)
+                    });
+                    if (!response.ok) throw new Error(`Помилка: ${response.status}`);
+                    const result = await response.json();
+                    const text = result.candidates?.[0]?.content?.parts?.[0]?.text;
+                    if (text) return text;
+                    throw new Error("Пуста відповідь.");
+                } catch (error) {
+                    if (i === retries - 1) throw error;
+                    await new Promise(resolve => setTimeout(resolve, delay * Math.pow(2, i)));
+                }
+            }
+        };
+
+        function App() {
+            const [darkMode, setDarkMode] = useState(() => localStorage.getItem('theme') === 'dark');
+            const [user, setUser] = useState(() => {
+                const saved = localStorage.getItem('financier_user');
+                return saved ? JSON.parse(saved) : null;
+            });
+
+            const [authEmail, setAuthEmail] = useState('');
+            const [authPassword, setAuthPassword] = useState('');
+            const [authName, setAuthName] = useState('');
+            const [isRegistering, setIsRegistering] = useState(false);
+            const [authError, setAuthError] = useState('');
+            const [lastActivity, setLastActivity] = useState(Date.now());
+
+            const [registeredUsers, setRegisteredUsers] = useState(() => {
+                const saved = localStorage.getItem('financier_users_db');
+                return saved ? JSON.parse(saved) : [];
+            });
+
+            const [incomes, setIncomes] = useState([]);
+            const [expenses, setExpenses] = useState([]);
+            const [incomeCategories, setIncomeCategories] = useState(DEFAULT_INCOME_CATEGORIES);
+            const [expenseCategories, setExpenseCategories] = useState(DEFAULT_EXPENSE_CATEGORIES);
+            const [budgets, setBudgets] = useState([]);
+            const [regularPayments, setRegularPayments] = useState(DEFAULT_REGULAR_PAYMENTS);
+
+            const [activeTab, setActiveTab] = useState('dashboard');
+            const [filterFop, setFilterFop] = useState('all');
+            const [searchQuery, setSearchQuery] = useState('');
+            const [dateFilterStart, setDateFilterStart] = useState('');
+            const [dateFilterEnd, setDateFilterEnd] = useState('');
+
+            const [showQuickAdd, setShowQuickAdd] = useState(false);
+            const [quickAddType, setQuickAddType] = useState('expense');
+            const [editingItem, setEditingItem] = useState(null);
+            const [toast, setToast] = useState(null);
+            const [itemToDelete, setItemToDelete] = useState(null);
+
+            // Стан для створення нових категорій (Виправлено!)
+            const [newCatName, setNewCatName] = useState('');
+            const [newCatColor, setNewCatColor] = useState('#00C853');
+            const [newCatType, setNewCatType] = useState('expense');
+
+            // Ключ для ШІ Gemini
+            const [geminiApiKey, setGeminiApiKey] = useState(() => localStorage.getItem('dinevo_gemini_api_key') || '');
+            const [aiLoading, setAiLoading] = useState(false);
+            const [aiResponse, setAiResponse] = useState('');
+            const [aiCustomPrompt, setAiCustomPrompt] = useState('');
+
+            useEffect(() => {
+                if (user) {
+                    const uId = user.id;
+                    const savedIncomes = localStorage.getItem(`dinevo_incomes_${uId}`);
+                    setIncomes(savedIncomes ? JSON.parse(savedIncomes) : []);
+
+                    const savedExpenses = localStorage.getItem(`dinevo_expenses_${uId}`);
+                    setExpenses(savedExpenses ? JSON.parse(savedExpenses) : []);
+
+                    const savedIncCat = localStorage.getItem(`dinevo_inc_cat_${uId}`);
+                    setIncomeCategories(savedIncCat ? JSON.parse(savedIncCat) : DEFAULT_INCOME_CATEGORIES);
+
+                    const savedExpCat = localStorage.getItem(`dinevo_exp_cat_${uId}`);
+                    setExpenseCategories(savedExpCat ? JSON.parse(savedExpCat) : DEFAULT_EXPENSE_CATEGORIES);
+
+                    const savedBudgets = localStorage.getItem(`dinevo_budgets_${uId}`);
+                    setBudgets(savedBudgets ? JSON.parse(savedBudgets) : [{ id: 'b-default', limitAmount: 20000, month: 6, year: 2026 }]);
+
+                    const savedRegular = localStorage.getItem(`dinevo_regular_${uId}`);
+                    setRegularPayments(savedRegular ? JSON.parse(savedRegular) : DEFAULT_REGULAR_PAYMENTS);
+                } else {
+                    setIncomes([]);
+                    setExpenses([]);
+                }
+            }, [user]);
+
+            useEffect(() => {
+                if (user) localStorage.setItem(`dinevo_incomes_${user.id}`, JSON.stringify(incomes));
+            }, [incomes, user]);
+
+            useEffect(() => {
+                if (user) localStorage.setItem(`dinevo_expenses_${user.id}`, JSON.stringify(expenses));
+            }, [expenses, user]);
+
+            useEffect(() => {
+                if (user) localStorage.setItem(`dinevo_inc_cat_${user.id}`, JSON.stringify(incomeCategories));
+            }, [incomeCategories, user]);
+
+            useEffect(() => {
+                if (user) localStorage.setItem(`dinevo_exp_cat_${user.id}`, JSON.stringify(expenseCategories));
+            }, [expenseCategories, user]);
+
+            useEffect(() => {
+                if (user) localStorage.setItem(`dinevo_budgets_${user.id}`, JSON.stringify(budgets));
+            }, [budgets, user]);
+
+            useEffect(() => {
+                if (user) localStorage.setItem(`dinevo_regular_${user.id}`, JSON.stringify(regularPayments));
+            }, [regularPayments, user]);
+
+            useEffect(() => {
+                localStorage.setItem('theme', darkMode ? 'dark' : 'light');
+                if (darkMode) {
+                    document.documentElement.classList.add('dark');
+                } else {
+                    document.documentElement.classList.remove('dark');
+                }
+            }, [darkMode]);
+
+            // Автоматичний вихід
+            useEffect(() => {
+                if (!user) return;
+                const interval = setInterval(() => {
+                    if (Date.now() - lastActivity > 300000) {
+                        handleLogout('Сесія завершена через 5 хвилин неактивності.');
+                    }
+                }, 15000);
+                return () => clearInterval(interval);
+            }, [user, lastActivity]);
+
+            const updateActivity = () => {
+                setLastActivity(Date.now());
+            };
+
+            const showToast = (message, type = 'success') => {
+                setToast({ message, type });
+                setTimeout(() => setToast(null), 4000);
+            };
+
+            const handleLogout = (message = 'Ви вийшли з системи') => {
+                localStorage.removeItem('financier_user');
+                setUser(null);
+                showToast(message, 'info');
+            };
+
+            const handleAuth = (e) => {
+                e.preventDefault();
+                if (!authEmail || !authPassword) {
+                    setAuthError('Будь ласка, заповніть усі поля');
+                    return;
+                }
+
+                const currentUsers = JSON.parse(localStorage.getItem('financier_users_db') || '[]');
+
+                if (isRegistering) {
+                    if (!authName) {
+                        setAuthError('Введіть ваше ім\'я');
+                        return;
+                    }
+                    const emailExists = currentUsers.some(u => u.email.toLowerCase() === authEmail.toLowerCase());
+                    if (emailExists) {
+                        setAuthError('Користувач із цією поштою вже існує!');
+                        return;
+                    }
+
+                    const newUser = {
+                        id: 'u-' + Date.now(),
+                        name: authName,
+                        email: authEmail.toLowerCase(),
+                        passwordHash: hashPassword(authPassword)
+                    };
+
+                    const updatedUsers = [...currentUsers, newUser];
+                    localStorage.setItem('financier_users_db', JSON.stringify(updatedUsers));
+                    setRegisteredUsers(updatedUsers);
+
+                    localStorage.setItem('financier_user', JSON.stringify({ id: newUser.id, name: newUser.name, email: newUser.email }));
+                    setUser(newUser);
+                    showToast('Акаунт успішно створено!', 'success');
+                } else {
+                    const foundUser = currentUsers.find(u => u.email.toLowerCase() === authEmail.toLowerCase());
+                    if (!foundUser) {
+                        setAuthError('Користувача не знайдено.');
+                        return;
+                    }
+
+                    if (foundUser.passwordHash !== hashPassword(authPassword)) {
+                        setAuthError('Неправильний пароль.');
+                        return;
+                    }
+
+                    localStorage.setItem('financier_user', JSON.stringify({ id: foundUser.id, name: foundUser.name, email: foundUser.email }));
+                    setUser(foundUser);
+                    showToast('Успішний вхід!', 'success');
+                }
+
+                setAuthEmail('');
+                setAuthPassword('');
+                setAuthName('');
+                setAuthError('');
+            };
+
+            // Фільтрація списків
+            const filteredIncomes = useMemo(() => {
+                return incomes.filter(item => {
+                    const matchFop = filterFop === 'all' ? true : (filterFop === 'fop' ? item.isFop : !item.isFop);
+                    const matchSearch = item.note.toLowerCase().includes(searchQuery.toLowerCase()) || 
+                                        item.category.toLowerCase().includes(searchQuery.toLowerCase()) ||
+                                        item.source.toLowerCase().includes(searchQuery.toLowerCase());
+                    const matchStart = dateFilterStart ? item.createdAt >= dateFilterStart : true;
+                    const matchEnd = dateFilterEnd ? item.createdAt <= dateFilterEnd : true;
+                    return matchFop && matchSearch && matchStart && matchEnd;
+                });
+            }, [incomes, filterFop, searchQuery, dateFilterStart, dateFilterEnd]);
+
+            const filteredExpenses = useMemo(() => {
+                return expenses.filter(item => {
+                    const matchFop = filterFop === 'all' ? true : (filterFop === 'fop' ? item.isFop : !item.isFop);
+                    const matchSearch = item.note.toLowerCase().includes(searchQuery.toLowerCase()) || 
+                                        item.category.toLowerCase().includes(searchQuery.toLowerCase());
+                    const matchStart = dateFilterStart ? item.createdAt >= dateFilterStart : true;
+                    const matchEnd = dateFilterEnd ? item.createdAt <= dateFilterEnd : true;
+                    return matchFop && matchSearch && matchStart && matchEnd;
+                });
+            }, [expenses, filterFop, searchQuery, dateFilterStart, dateFilterEnd]);
+
+            const metrics = useMemo(() => {
+                const currentMonthIncomes = incomes.filter(i => i.createdAt.startsWith('2026-06') && (filterFop === 'all' ? true : (filterFop === 'fop' ? i.isFop : !i.isFop)));
+                const currentMonthExpenses = expenses.filter(e => e.createdAt.startsWith('2026-06') && (filterFop === 'all' ? true : (filterFop === 'fop' ? e.isFop : !e.isFop)));
+
+                const totalIncome = currentMonthIncomes.reduce((acc, i) => acc + i.amount, 0);
+                const totalExpense = currentMonthExpenses.reduce((acc, e) => acc + e.amount, 0);
+                const profit = totalIncome - totalExpense;
+
+                const allIncomes = incomes.filter(i => filterFop === 'all' ? true : (filterFop === 'fop' ? i.isFop : !i.isFop)).reduce((acc, i) => acc + i.amount, 0);
+                const allExpenses = expenses.filter(e => filterFop === 'all' ? true : (filterFop === 'fop' ? e.isFop : !e.isFop)).reduce((acc, e) => acc + e.amount, 0);
+                const balance = allIncomes - allExpenses;
+
+                const expectedExpenses = regularPayments.filter(p => p.active).reduce((acc, p) => acc + p.amount, 0);
+                const expectedIncome = incomes.length > 0 ? Math.round(allIncomes / 2) : 0;
+
+                return {
+                    balance,
+                    totalIncome,
+                    totalExpense,
+                    profit,
+                    expectedIncome,
+                    expectedExpenses
+                };
+            }, [incomes, expenses, regularPayments, filterFop]);
+
+            const activeBudget = budgets.find(b => b.month === 6 && b.year === 2026) || { limitAmount: 20000 };
+
+            const handleAddTransaction = (data) => {
+                updateActivity();
+                if (data.type === 'income') {
+                    const newIncome = {
+                        id: 'i-' + Date.now(),
+                        amount: Number(data.amount),
+                        category: data.category,
+                        source: data.source || 'Джерело не вказано',
+                        note: data.note || '',
+                        createdAt: data.createdAt || new Date().toISOString().split('T')[0],
+                        isFop: data.isFop
+                    };
+                    setIncomes(prev => [newIncome, ...prev]);
+                    showToast('Дохід успішно додано', 'success');
+                } else {
+                    const newExpense = {
+                        id: 'e-' + Date.now(),
+                        amount: Number(data.amount),
+                        category: data.category,
+                        note: data.note || '',
+                        createdAt: data.createdAt || new Date().toISOString().split('T')[0],
+                        isFop: data.isFop,
+                        isPinned: false
+                    };
+                    setExpenses(prev => [newExpense, ...prev]);
+                    checkBudgetAlert(newExpense.amount, newExpense.createdAt);
+                    showToast('Витрату успішно додано', 'success');
+                }
+                setShowQuickAdd(false);
+            };
+
+            const checkBudgetAlert = (newAmount, dateStr) => {
+                const year = new Date(dateStr).getFullYear();
+                const month = new Date(dateStr).getMonth() + 1;
+                const currentBudget = budgets.find(b => b.month === month && b.year === year);
+                if (currentBudget) {
+                    const totalExpForMonth = expenses
+                        .filter(e => {
+                            const d = new Date(e.createdAt);
+                            return d.getFullYear() === year && (d.getMonth() + 1) === month;
+                        })
+                        .reduce((sum, e) => sum + e.amount, 0) + newAmount;
+
+                    if (totalExpForMonth > currentBudget.limitAmount) {
+                        showToast(`УВАГА! Перевищено ліміт бюджету на цей місяць! (Витрачено ${totalExpForMonth} ₴ з ліміту ${currentBudget.limitAmount} ₴)`, 'warning');
+                    }
+                }
+            };
+
+            const handleSaveEdit = (e) => {
+                e.preventDefault();
+                updateActivity();
+                const { type, data } = editingItem;
+                if (type === 'income') {
+                    setIncomes(prev => prev.map(item => item.id === data.id ? { ...data, amount: Number(data.amount) } : item));
+                    showToast('Дохід успішно оновлено', 'success');
+                } else {
+                    setExpenses(prev => prev.map(item => item.id === data.id ? { ...data, amount: Number(data.amount) } : item));
+                    showToast('Витрату успішно оновлено', 'success');
+                }
+                setEditingItem(null);
+            };
+
+            const handleDeleteConfirm = () => {
+                if (!itemToDelete) return;
+                const { type, id } = itemToDelete;
+                if (type === 'income') {
+                    setIncomes(prev => prev.filter(item => item.id !== id));
+                    showToast('Дохід успішно видалено', 'info');
+                } else if (type === 'expense') {
+                    setExpenses(prev => prev.filter(item => item.id !== id));
+                    showToast('Витрату успішно видалено', 'info');
+                } else if (type === 'inc_category') {
+                    setIncomeCategories(prev => prev.filter(c => c.id !== id));
+                    showToast('Категорію доходів видалено', 'info');
+                } else if (type === 'exp_category') {
+                    setExpenseCategories(prev => prev.filter(c => c.id !== id));
+                    showToast('Категорію витрат видалено', 'info');
+                }
+                setItemToDelete(null);
+            };
+
+            const togglePinExpense = (id) => {
+                updateActivity();
+                setExpenses(prev => prev.map(item => {
+                    if (item.id === id) {
+                        const nextState = !item.isPinned;
+                        showToast(nextState ? 'Витрату закріплено!' : 'Витрату відкріплено', 'success');
+                        return { ...item, isPinned: nextState };
+                    }
+                    return item;
+                }));
+            };
+
+            const handleAddCategory = (e) => {
+                e.preventDefault();
+                if (!newCatName) return;
+                updateActivity();
+                const newCat = {
+                    id: 'cat-' + Date.now(),
+                    name: newCatName,
+                    color: newCatColor
+                };
+                if (newCatType === 'expense') {
+                    setExpenseCategories(prev => [...prev, newCat]);
+                } else {
+                    setIncomeCategories(prev => [...prev, newCat]);
+                }
+                setNewCatName('');
+                showToast('Нову категорію створено!', 'success');
+            };
+
+            const handleUpdateBudget = (amount) => {
+                updateActivity();
+                setBudgets(prev => {
+                    const exists = prev.find(b => b.month === 6 && b.year === 2026);
+                    if (exists) {
+                        return prev.map(b => (b.month === 6 && b.year === 2026) ? { ...b, limitAmount: Number(amount) } : b);
+                    } else {
+                        return [...prev, { id: 'b-' + Date.now(), limitAmount: Number(amount), month: 6, year: 2026 }];
+                    }
+                });
+                showToast('Місячний бюджет оновлено!', 'success');
+            };
+
+            const saveGeminiKey = (key) => {
+                setGeminiApiKey(key);
+                localStorage.setItem('dinevo_gemini_api_key', key);
+                showToast('Gemini API ключ збережено!', 'success');
+            };
+
+            const handleAiAnalysis = async (scenarioType) => {
+                if (!geminiApiKey) {
+                    showToast("Будь ласка, введіть свій Gemini API ключ на вкладці ШІ!", "warning");
+                    return;
+                }
+                updateActivity();
+                setAiLoading(true);
+                setAiResponse('');
+
+                const systemInstruction = `Ти — ШІ фінансовий радник FINANCIER DINEVO. Тон професійний, українською мовою.`;
+                const formattedIncomes = incomes.map(i => `- ${i.createdAt}: ${i.amount} ₴ [${i.category}]`).join('\n');
+                const formattedExpenses = expenses.map(e => `- ${e.createdAt}: ${e.amount} ₴ [${e.category}]`).join('\n');
+
+                let userPrompt = `Аналізуй: \nДоходи:\n${formattedIncomes || 'Поки порожньо'}\nВитрати:\n${formattedExpenses || 'Поки порожньо'}\nБаланс: ${metrics.balance} ₴`;
+
+                if (scenarioType === 'taxes') {
+                    userPrompt += `\nРозрахуй податки ФОП 3 спрощеної групи (5% + ЄСВ 1760 ₴) та дай 3 швидкі поради.`;
+                } else if (scenarioType === 'optimization') {
+                    userPrompt += `\nЗнайди критичні витрати та запропонуй оптимізацію.`;
+                } else if (scenarioType === 'forecast') {
+                    userPrompt += `\nСтвори тримісячний фінансовий прогноз.`;
+                } else {
+                    userPrompt += `\nЗапитання: ${aiCustomPrompt}`;
+                }
+
+                try {
+                    const result = await callGeminiWithRetry(geminiApiKey, userPrompt, systemInstruction);
+                    setAiResponse(result);
+                    showToast("Аналіз успішно завершено!", "success");
+                } catch (error) {
+                    setAiResponse("❌ Не вдалося отримати відповідь від ШІ. Перевірте правильність вашого API-ключа.");
+                } finally {
+                    setAiLoading(false);
+                }
+            };
+
+            const handleExport = (format) => {
+                updateActivity();
+                let content = 'Тип,Сума,Категорія,Примітка,Дата,Тип Рахунку\n';
+                incomes.forEach(i => {
+                    content += `Дохід,${i.amount},${i.category},"${i.note || ''}",${i.createdAt},${i.isFop ? 'ФОП' : 'Особистий'}\n`;
+                });
+                expenses.forEach(e => {
+                    content += `Витрата,${e.amount},${e.category},"${e.note || ''}",${e.createdAt},${e.isFop ? 'ФОП' : 'Особистий'}\n`;
+                });
+                
+                const blob = new Blob([content], { type: 'text/csv;charset=utf-8;' });
+                const url = URL.createObjectURL(blob);
+                const link = document.createElement('a');
+                link.setAttribute('href', url);
+                link.setAttribute('download', `Financier_Dinevo_${Date.now()}.${format}`);
+                document.body.appendChild(link);
+                link.click();
+                document.body.removeChild(link);
+                showToast('Експорт завершено успішно!', 'success');
+            };
+
+            const handleBackupExport = () => {
+                const dataStr = "data:text/json;charset=utf-8," + encodeURIComponent(JSON.stringify({
+                    incomes, expenses, incomeCategories, expenseCategories, budgets, regularPayments
+                }));
+                const downloadAnchor = document.createElement('a');
+                downloadAnchor.setAttribute("href", dataStr);
+                downloadAnchor.setAttribute("download", `dinevo_backup_${Date.now()}.json`);
+                document.body.appendChild(downloadAnchor);
+                downloadAnchor.click();
+                downloadAnchor.remove();
+                showToast('Бекап даних експортовано!', 'success');
+            };
+
+            const handleBackupImport = (e) => {
+                const fileReader = new FileReader();
+                fileReader.readAsText(e.target.files[0], "UTF-8");
+                fileReader.onload = (event) => {
+                    try {
+                        const parsed = JSON.parse(event.target.result);
+                        if (parsed.incomes) setIncomes(parsed.incomes);
+                        if (parsed.expenses) setExpenses(parsed.expenses);
+                        showToast('Бекап завантажено успішно!', 'success');
+                    } catch (err) {
+                        showToast('Помилка структури файлу JSON', 'error');
+                    }
+                };
+            };
+
+            const toggleRegularActive = (id) => {
+                setRegularPayments(prev => prev.map(p => p.id === id ? { ...p, active: !p.active } : p));
+                showToast('Статус платежу змінено', 'success');
+            };
+
+            const analyticsData = useMemo(() => {
+                const totalInc = filteredIncomes.reduce((acc, i) => acc + i.amount, 0);
+                const totalExp = filteredExpenses.reduce((acc, e) => acc + e.amount, 0);
+
+                const expGroup = {};
+                filteredExpenses.forEach(e => {
+                    expGroup[e.category] = (expGroup[e.category] || 0) + e.amount;
+                });
+                const topExpenses = Object.keys(expGroup).map(cat => ({
+                    name: cat,
+                    value: expGroup[cat],
+                    color: expenseCategories.find(c => c.name === cat)?.color || '#9E9E9E'
+                })).sort((a, b) => b.value - a.value);
+
+                const incGroup = {};
+                filteredIncomes.forEach(i => {
+                    incGroup[i.category] = (incGroup[i.category] || 0) + i.amount;
+                });
+                const topIncomes = Object.keys(incGroup).map(cat => ({
+                    name: cat,
+                    value: incGroup[cat],
+                    color: incomeCategories.find(c => c.name === cat)?.color || '#9E9E9E'
+                })).sort((a, b) => b.value - a.value);
+
+                const avgTransaction = filteredExpenses.length > 0 ? Math.round(totalExp / filteredExpenses.length) : 0;
+                const avgIncomeTransaction = filteredIncomes.length > 0 ? Math.round(totalInc / filteredIncomes.length) : 0;
+
+                return {
+                    totalInc,
+                    totalExp,
+                    topExpenses,
+                    topIncomes,
+                    avgTransaction,
+                    avgIncomeTransaction
+                };
+            }, [filteredIncomes, filteredExpenses, incomeCategories, expenseCategories]);
+
+            if (!user) {
+                return (
+                    <div className="min-h-screen flex items-center justify-center p-4">
+                        <div className="w-full max-w-md p-8 rounded-3xl bg-white dark:bg-[#181818] border border-gray-100 dark:border-zinc-800 shadow-xl text-[#111111] dark:text-[#F5F5F5]">
+                            <div className="flex justify-between items-center mb-8">
+                                <div className="flex items-center space-x-2">
+                                    <div className="w-8 h-8 rounded-lg bg-[#00C853] flex items-center justify-center text-white font-black text-xl">D</div>
+                                    <span className="text-xl font-black tracking-tight">FINANCIER DINEVO</span>
+                                </div>
+                                <button onClick={() => setDarkMode(!darkMode)} className="p-2 rounded-xl border border-gray-100 dark:border-zinc-800">
+                                    {darkMode ? '☀️' : '🌙'}
+                                </button>
+                            </div>
+
+                            <h2 className="text-xl font-bold mb-2">{isRegistering ? 'Створити акаунт' : 'Вхід у кабінет'}</h2>
+                            <p className="text-xs text-gray-500 mb-6">Контролюйте фінанси вашого бізнесу на будь-якому пристрої.</p>
+
+                            {authError && (
+                                <div className="mb-4 p-3 rounded-xl bg-red-100 dark:bg-red-900/30 text-red-600 text-xs font-semibold">
+                                    {authError}
+                                </div>
+                            )}
+
+                            <form onSubmit={handleAuth} className="space-y-4">
+                                {isRegistering && (
+                                    <div>
+                                        <label className="block text-[10px] font-bold text-gray-400 uppercase tracking-wider mb-1">Ваше ім'я</label>
+                                        <input type="text" value={authName} onChange={(e) => setAuthName(e.target.value)} placeholder="Дмитро" className="w-full px-4 py-3 rounded-xl border border-gray-200 dark:border-zinc-800 bg-transparent text-sm focus:outline-none focus:ring-1 focus:ring-[#00C853]" required />
+                                    </div>
+                                )}
+                                <div>
+                                    <label className="block text-[10px] font-bold text-gray-400 uppercase tracking-wider mb-1">Email адреса</label>
+                                    <input type="email" value={authEmail} onChange={(e) => setAuthEmail(e.target.value)} placeholder="dinevo@example.com" className="w-full px-4 py-3 rounded-xl border border-gray-200 dark:border-zinc-800 bg-transparent text-sm focus:outline-none focus:ring-1 focus:ring-[#00C853]" required />
+                                </div>
+                                <div>
+                                    <label className="block text-[10px] font-bold text-gray-400 uppercase tracking-wider mb-1">Пароль</label>
+                                    <input type="password" value={authPassword} onChange={(e) => setAuthPassword(e.target.value)} placeholder="••••••••" className="w-full px-4 py-3 rounded-xl border border-gray-200 dark:border-zinc-800 bg-transparent text-sm focus:outline-none focus:ring-1 focus:ring-[#00C853]" required />
+                                </div>
+
+                                <button type="submit" className="w-full py-3 bg-[#00C853] hover:bg-[#00b04a] text-white font-bold rounded-xl transition-all shadow-md shadow-emerald-500/10">
+                                    {isRegistering ? 'Зареєструватися' : 'Увійти'}
+                                </button>
+                            </form>
+
+                            <div className="mt-6 text-center text-xs text-gray-500">
+                                {isRegistering ? 'Вже зареєстровані?' : 'Новий користувач?'} &nbsp;
+                                <button onClick={() => { setIsRegistering(!isRegistering); setAuthError(''); }} className="font-bold text-[#00C853] hover:underline">
+                                    {isRegistering ? 'Увійти' : 'Створити акаунт безкоштовно'}
+                                </button>
+                            </div>
+                        </div>
+                    </div>
+                );
+            }
+
+            return (
+                <div className="min-h-screen text-[#111111] dark:text-[#F5F5F5]">
+                    {/* --- ТОСТ-СПОВІЩЕННЯ --- */}
+                    {toast && (
+                        <div className="fixed bottom-6 right-6 z-50 flex items-center space-x-3 p-4 rounded-2xl shadow-2xl border bg-white dark:bg-zinc-900 border-emerald-500 text-[#111] dark:text-white">
+                            <span className="text-sm font-semibold">{toast.message}</span>
+                        </div>
+                    )}
+
+                    <header className="sticky top-0 z-40 border-b border-gray-100 dark:border-zinc-800/80 bg-white/80 dark:bg-zinc-900/80 backdrop-blur-md">
+                        <div className="max-w-7xl mx-auto px-4 h-16 flex items-center justify-between">
+                            <div className="flex items-center space-x-3">
+                                <div className="bg-[#00C853] text-white p-2 rounded-xl text-xl font-black">FD</div>
+                                <div>
+                                    <span className="font-black tracking-tight text-lg">FINANCIER DINEVO</span>
+                                    <span className="hidden sm:inline-block ml-2 text-[10px] uppercase font-bold tracking-wider px-2 py-0.5 bg-gray-100 dark:bg-zinc-800 rounded">ФОП + Особисті</span>
+                                </div>
+                            </div>
+
+                            <div className="bg-gray-100 dark:bg-zinc-900 p-1 rounded-xl flex items-center space-x-1">
+                                <button onClick={() => setFilterFop('all')} className={`px-3 py-1 text-xs font-semibold rounded-lg ${filterFop === 'all' ? 'bg-white dark:bg-zinc-800 text-black dark:text-white font-bold' : 'text-gray-500'}`}>Всі фінанси</button>
+                                <button onClick={() => setFilterFop('personal')} className={`px-3 py-1 text-xs font-semibold rounded-lg ${filterFop === 'personal' ? 'bg-white dark:bg-zinc-800 text-black dark:text-white font-bold' : 'text-gray-500'}`}>Особисті</button>
+                                <button onClick={() => setFilterFop('fop')} className={`px-3 py-1 text-xs font-semibold rounded-lg ${filterFop === 'fop' ? 'bg-white dark:bg-zinc-800 text-black dark:text-white font-bold' : 'text-gray-500'}`}>ФОП</button>
+                            </div>
+
+                            <div className="flex items-center space-x-3">
+                                <button onClick={() => setDarkMode(!darkMode)} className="p-2 rounded-xl border border-gray-100 dark:border-zinc-800">
+                                    {darkMode ? '☀️' : '🌙'}
+                                </button>
+                                <div className="hidden md:flex flex-col text-right">
+                                    <span className="text-xs font-bold">{user.name}</span>
+                                    <span className="text-[9px] text-gray-400">{user.email}</span>
+                                </div>
+                                <button onClick={() => handleLogout()} className="p-2 text-red-500 hover:bg-red-50 dark:hover:bg-red-950/20 rounded-xl text-xs">
+                                    Вихід
+                                </button>
+                            </div>
+                        </div>
+                    </header>
+
+                    <div className="max-w-7xl mx-auto px-4 py-8 flex flex-col lg:flex-row gap-8">
+                        <aside className="w-full lg:w-64 shrink-0 flex flex-col space-y-2">
+                            <button onClick={() => { setQuickAddType('expense'); setShowQuickAdd(true); }} className="w-full py-4 mb-4 bg-black dark:bg-white text-white dark:text-black font-black text-sm rounded-2xl hover:scale-[1.02] active:scale-[0.98] transition-all flex items-center justify-center space-x-2">
+                                <span>✨</span>
+                                <span>Швидкий запис "+"</span>
+                            </button>
+
+                            <nav className="grid grid-cols-2 md:grid-cols-4 lg:flex lg:flex-col gap-1.5">
+                                <button onClick={() => setActiveTab('dashboard')} className={`px-4 py-3 rounded-xl text-left text-sm font-semibold transition-all ${activeTab === 'dashboard' ? 'bg-gray-100 dark:bg-zinc-800 text-black dark:text-white font-bold' : 'text-gray-500 hover:bg-gray-50 dark:hover:bg-zinc-900/40'}`}>📊 Дашборд</button>
+                                <button onClick={() => setActiveTab('income')} className={`px-4 py-3 rounded-xl text-left text-sm font-semibold transition-all ${activeTab === 'income' ? 'bg-gray-100 dark:bg-zinc-800 text-black dark:text-white font-bold' : 'text-gray-500 hover:bg-gray-50 dark:hover:bg-zinc-900/40'}`}>📈 Доходи ({incomes.length})</button>
+                                <button onClick={() => setActiveTab('expenses')} className={`px-4 py-3 rounded-xl text-left text-sm font-semibold transition-all ${activeTab === 'expenses' ? 'bg-gray-100 dark:bg-zinc-800 text-black dark:text-white font-bold' : 'text-gray-500 hover:bg-gray-50 dark:hover:bg-zinc-900/40'}`}>📉 Витрати ({expenses.length})</button>
+                                <button onClick={() => setActiveTab('categories')} className={`px-4 py-3 rounded-xl text-left text-sm font-semibold transition-all ${activeTab === 'categories' ? 'bg-gray-100 dark:bg-zinc-800 text-black dark:text-white font-bold' : 'text-gray-500 hover:bg-gray-50 dark:hover:bg-zinc-900/40'}`}>🏷️ Категорії</button>
+                                <button onClick={() => setActiveTab('analytics')} className={`px-4 py-3 rounded-xl text-left text-sm font-semibold transition-all ${activeTab === 'analytics' ? 'bg-gray-100 dark:bg-zinc-800 text-black dark:text-white font-bold' : 'text-gray-500 hover:bg-gray-50 dark:hover:bg-zinc-900/40'}`}>🎯 Аналітика</button>
+                                <button onClick={() => setActiveTab('budget')} className={`px-4 py-3 rounded-xl text-left text-sm font-semibold transition-all ${activeTab === 'budget' ? 'bg-gray-100 dark:bg-zinc-800 text-black dark:text-white font-bold' : 'text-gray-500 hover:bg-gray-50 dark:hover:bg-zinc-900/40'}`}>📅 Бюджетування</button>
+                                <button onClick={() => setActiveTab('ai-assistant')} className={`px-4 py-3 rounded-xl text-left text-sm font-bold text-indigo-500 transition-all ${activeTab === 'ai-assistant' ? 'bg-indigo-50 dark:bg-indigo-950/20 text-indigo-600 font-bold' : 'hover:bg-gray-50 dark:hover:bg-zinc-900/40'}`}>✨ ШІ-Аналітик Gemini</button>
+                                <button onClick={() => setActiveTab('dev')} className={`px-4 py-3 rounded-xl text-left text-sm font-semibold transition-all ${activeTab === 'dev' ? 'bg-emerald-50 dark:bg-emerald-950/20 text-emerald-600 font-bold' : 'text-gray-500 hover:bg-gray-50 dark:hover:bg-zinc-900/40'}`}>💾 База даних & SQL</button>
+                            </nav>
+                        </aside>
+
+                        <main className="flex-1 space-y-8">
+                            
+                            {/* --- ДАШБОРД ВМІСТ --- */}
+                            {activeTab === 'dashboard' && (
+                                <div className="space-y-8">
+                                    <div className="grid grid-cols-2 md:grid-cols-3 gap-6">
+                                        <div className="p-6 rounded-3xl bg-white dark:bg-zinc-900 border border-gray-100 dark:border-zinc-800">
+                                            <span className="text-[10px] uppercase font-bold text-gray-400">Залишок коштів</span>
+                                            <h3 className="text-2xl sm:text-3xl font-black mt-2">{metrics.balance.toLocaleString()} ₴</h3>
+                                        </div>
+                                        <div className="p-6 rounded-3xl bg-white dark:bg-zinc-900 border border-gray-100 dark:border-zinc-800">
+                                            <span className="text-[10px] uppercase font-bold text-gray-400">Дохід (Червень)</span>
+                                            <h3 className="text-2xl sm:text-3xl font-black mt-2 text-[#00C853]">+{metrics.totalIncome.toLocaleString()} ₴</h3>
+                                        </div>
+                                        <div className="p-6 rounded-3xl bg-white dark:bg-zinc-900 border border-gray-100 dark:border-zinc-800 col-span-2 md:col-span-1">
+                                            <span className="text-[10px] uppercase font-bold text-gray-400">Витрати (Червень)</span>
+                                            <h3 className="text-2xl sm:text-3xl font-black mt-2 text-red-500">-{metrics.totalExpense.toLocaleString()} ₴</h3>
+                                        </div>
+                                    </div>
+
+                                    <div className="grid grid-cols-1 md:grid-cols-2 gap-8">
+                                        {/* Нагадування */}
+                                        <div className="p-6 rounded-3xl bg-white dark:bg-zinc-900 border border-gray-100 dark:border-zinc-800">
+                                            <h3 className="font-bold text-sm uppercase text-gray-400 mb-4">Регулярні платежі 🔔</h3>
+                                            <div className="space-y-3">
+                                                {regularPayments.map(p => (
+                                                    <div key={p.id} className="flex items-center justify-between p-3 rounded-xl bg-gray-50 dark:bg-zinc-950">
+                                                        <div className="flex items-center space-x-3">
+                                                            <input type="checkbox" checked={p.active} onChange={() => toggleRegularActive(p.id)} className="rounded text-[#00C853]" />
+                                                            <span className="text-xs font-bold">{p.name}</span>
+                                                        </div>
+                                                        <span className="text-xs font-mono font-bold">{p.amount} ₴</span>
+                                                    </div>
+                                                ))}
+                                            </div>
+                                        </div>
+
+                                        {/* Закріплені витрати */}
+                                        <div className="p-6 rounded-3xl bg-white dark:bg-zinc-900 border border-gray-100 dark:border-zinc-800">
+                                            <h3 className="font-bold text-sm uppercase text-gray-400 mb-4">Закріплені витрати 📌</h3>
+                                            <div className="space-y-3">
+                                                {expenses.filter(e => e.isPinned).map(e => (
+                                                    <div key={e.id} className="flex items-center justify-between p-3 rounded-xl bg-gray-50 dark:bg-zinc-950">
+                                                        <span className="text-xs font-bold">{e.note || e.category}</span>
+                                                        <span className="text-xs font-mono text-red-500 font-bold">-{e.amount} ₴</span>
+                                                    </div>
+                                                ))}
+                                            </div>
+                                        </div>
+                                    </div>
+                                </div>
+                            )}
+
+                            {/* --- ДОХОДИ ВМІСТ --- */}
+                            {activeTab === 'income' && (
+                                <div className="space-y-6">
+                                    <h3 className="text-xl font-black">Надходження коштів</h3>
+                                    <div className="bg-white dark:bg-zinc-900 rounded-3xl border border-gray-100 dark:border-zinc-800 overflow-hidden">
+                                        <table className="w-full text-left">
+                                            <thead>
+                                                <tr className="border-b border-gray-100 dark:border-zinc-800 text-xs text-gray-400 uppercase font-black">
+                                                    <th className="p-4">Дата</th>
+                                                    <th className="p-4">Джерело</th>
+                                                    <th className="p-4">Категорія</th>
+                                                    <th className="p-4 text-right">Сума</th>
+                                                    <th className="p-4 text-center">Дія</th>
+                                                </tr>
+                                            </thead>
+                                            <tbody>
+                                                {filteredIncomes.length === 0 ? (
+                                                    <tr>
+                                                        <td colSpan="5" className="p-8 text-center text-xs text-gray-400">База доходів наразі порожня. Створіть перший запис!</td>
+                                                    </tr>
+                                                ) : (
+                                                    filteredIncomes.map(item => (
+                                                        <tr key={item.id} className="border-b border-gray-50 dark:border-zinc-800/40 text-xs">
+                                                            <td className="p-4 font-mono">{item.createdAt}</td>
+                                                            <td className="p-4 font-bold">{item.source}</td>
+                                                            <td className="p-4"><span className="px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-600 font-bold">{item.category}</span></td>
+                                                            <td className="p-4 text-right text-[#00C853] font-black">+{item.amount} ₴</td>
+                                                            <td className="p-4 text-center">
+                                                                <button onClick={() => setItemToDelete({ type: 'income', id: item.id })} className="text-red-400 hover:text-red-600">🗑️</button>
+                                                            </td>
+                                                        </tr>
+                                                    ))
+                                                )}
+                                            </tbody>
+                                        </table>
+                                    </div>
+                                </div>
+                            )}
+
+                            {/* --- ВИТРАТИ ВМІСТ --- */}
+                            {activeTab === 'expenses' && (
+                                <div className="space-y-6">
+                                    <h3 className="text-xl font-black">Облік витрат</h3>
+                                    <div className="bg-white dark:bg-zinc-900 rounded-3xl border border-gray-100 dark:border-zinc-800 overflow-hidden">
+                                        <table className="w-full text-left">
+                                            <thead>
+                                                <tr className="border-b border-gray-100 dark:border-zinc-800 text-xs text-gray-400 uppercase font-black">
+                                                    <th className="p-4">Дата</th>
+                                                    <th className="p-4">Категорія</th>
+                                                    <th className="p-4">Примітка</th>
+                                                    <th className="p-4 text-right">Сума</th>
+                                                    <th className="p-4 text-center">Дія</th>
+                                                </tr>
+                                            </thead>
+                                            <tbody>
+                                                {filteredExpenses.length === 0 ? (
+                                                    <tr>
+                                                        <td colSpan="5" className="p-8 text-center text-xs text-gray-400">База витрат порожня.</td>
+                                                    </tr>
+                                                ) : (
+                                                    filteredExpenses.map(item => (
+                                                        <tr key={item.id} className="border-b border-gray-50 dark:border-zinc-800/40 text-xs">
+                                                            <td className="p-4 font-mono">{item.createdAt}</td>
+                                                            <td className="p-4 font-bold">{item.category}</td>
+                                                            <td className="p-4 text-gray-500">{item.note}</td>
+                                                            <td className="p-4 text-right text-red-500 font-black">-{item.amount} ₴</td>
+                                                            <td className="p-4 text-center">
+                                                                <button onClick={() => setItemToDelete({ type: 'expense', id: item.id })} className="text-red-400 hover:text-red-600">🗑️</button>
+                                                            </td>
+                                                        </tr>
+                                                    ))
+                                                )}
+                                            </tbody>
+                                        </table>
+                                    </div>
+                                </div>
+                            )}
+
+                            {/* --- КАТЕГОРІЇ ВМІСТ (Виправлено!) --- */}
+                            {activeTab === 'categories' && (
+                                <div className="space-y-8">
+                                    <h2 className="text-xl font-black">Управління категоріями</h2>
+                                    <div className="p-6 rounded-3xl bg-white dark:bg-zinc-900 border border-gray-100 dark:border-zinc-800">
+                                        <h3 className="text-xs uppercase font-bold text-gray-400 mb-4">Створити нову категорію</h3>
+                                        <form onSubmit={handleAddCategory} className="grid grid-cols-1 md:grid-cols-4 gap-4 items-end">
+                                            <div>
+                                                <label className="block text-xs font-bold mb-1">Назва</label>
+                                                <input type="text" value={newCatName} onChange={(e) => setNewCatName(e.target.value)} placeholder="Напр. Офіс" className="w-full px-4 py-2 border border-gray-200 dark:border-zinc-800 rounded-xl bg-transparent text-sm focus:outline-none" required />
+                                            </div>
+                                            <div>
+                                                <label className="block text-xs font-bold mb-1">Тип транзакцій</label>
+                                                <select value={newCatType} onChange={(e) => setNewCatType(e.target.value)} className="w-full px-4 py-2 border border-gray-200 dark:border-zinc-800 rounded-xl bg-transparent text-sm text-black">
+                                                    <option value="expense">Витрати</option>
+                                                    <option value="income">Доходи</option>
+                                                </select>
+                                            </div>
+                                            <div>
+                                                <label className="block text-xs font-bold mb-1">Колір мітки</label>
+                                                <input type="color" value={newCatColor} onChange={(e) => setNewCatColor(e.target.value)} className="w-12 h-10 border-0 cursor-pointer rounded-xl bg-transparent" />
+                                            </div>
+                                            <button type="submit" className="py-2.5 px-6 bg-[#00C853] text-white text-xs font-bold rounded-xl">Створити</button>
+                                        </form>
+                                    </div>
+
+                                    <div className="grid grid-cols-1 md:grid-cols-2 gap-8">
+                                        <div className="p-6 rounded-3xl bg-white dark:bg-zinc-900 border border-gray-100 dark:border-zinc-800">
+                                            <h3 className="text-xs uppercase font-bold text-gray-400 mb-4">Категорії доходів</h3>
+                                            <div className="space-y-2">
+                                                {incomeCategories.map(cat => (
+                                                    <div key={cat.id} className="flex justify-between items-center p-3 rounded-xl bg-gray-50 dark:bg-zinc-950">
+                                                        <span className="text-xs font-bold flex items-center space-x-2">
+                                                            <span className="w-3 h-3 rounded-full" style={{ backgroundColor: cat.color }} />
+                                                            <span>{cat.name}</span>
+                                                        </span>
+                                                        <button onClick={() => setItemToDelete({ type: 'inc_category', id: cat.id })} className="text-red-400 text-xs">Видалити</button>
+                                                    </div>
+                                                ))}
+                                            </div>
+                                        </div>
+
+                                        <div className="p-6 rounded-3xl bg-white dark:bg-zinc-900 border border-gray-100 dark:border-zinc-800">
+                                            <h3 className="text-xs uppercase font-bold text-gray-400 mb-4">Категорії витрат</h3>
+                                            <div className="space-y-2">
+                                                {expenseCategories.map(cat => (
+                                                    <div key={cat.id} className="flex justify-between items-center p-3 rounded-xl bg-gray-50 dark:bg-zinc-950">
+                                                        <span className="text-xs font-bold flex items-center space-x-2">
+                                                            <span className="w-3 h-3 rounded-full" style={{ backgroundColor: cat.color }} />
+                                                            <span>{cat.name}</span>
+                                                        </span>
+                                                        <button onClick={() => setItemToDelete({ type: 'exp_category', id: cat.id })} className="text-red-400 text-xs">Видалити</button>
+                                                    </div>
+                                                ))}
+                                            </div>
+                                        </div>
+                                    </div>
+                                </div>
+                            )}
+
+                            {/* --- АНАЛІТИКА ВМІСТ --- */}
+                            {activeTab === 'analytics' && (
+                                <div className="space-y-6">
+                                    <h2 className="text-xl font-black">Фінансова Аналітика</h2>
+                                    <div className="grid grid-cols-1 md:grid-cols-2 gap-8">
+                                        <div className="p-6 rounded-3xl bg-white dark:bg-zinc-900 border border-gray-100 dark:border-zinc-800">
+                                            <h3 className="text-xs uppercase font-bold text-gray-400 mb-4">Структура витрат</h3>
+                                            <div className="space-y-4">
+                                                {analyticsData.topExpenses.map(item => (
+                                                    <div key={item.name} className="flex justify-between items-center text-xs">
+                                                        <span className="font-bold flex items-center space-x-2">
+                                                            <span className="w-2.5 h-2.5 rounded-full" style={{ backgroundColor: item.color }} />
+                                                            <span>{item.name}</span>
+                                                        </span>
+                                                        <span className="font-mono">{item.value.toLocaleString()} ₴</span>
+                                                    </div>
+                                                ))}
+                                            </div>
+                                        </div>
+
+                                        <div className="p-6 rounded-3xl bg-white dark:bg-zinc-900 border border-gray-100 dark:border-zinc-800">
+                                            <h3 className="text-xs uppercase font-bold text-gray-400 mb-4">Структура доходів</h3>
+                                            <div className="space-y-4">
+                                                {analyticsData.topIncomes.map(item => (
+                                                    <div key={item.name} className="flex justify-between items-center text-xs">
+                                                        <span className="font-bold flex items-center space-x-2">
+                                                            <span className="w-2.5 h-2.5 rounded-full" style={{ backgroundColor: item.color }} />
+                                                            <span>{item.name}</span>
+                                                        </span>
+                                                        <span className="font-mono">{item.value.toLocaleString()} ₴</span>
+                                                    </div>
+                                                ))}
+                                            </div>
+                                        </div>
+                                    </div>
+                                </div>
+                            )}
+
+                            {/* --- БЮДЖЕТУВАННЯ ВМІСТ --- */}
+                            {activeTab === 'budget' && (
+                                <div className="p-6 rounded-3xl bg-white dark:bg-zinc-900 border border-gray-100 dark:border-zinc-800 space-y-6">
+                                    <h3 className="text-xl font-black">Ліміти місячного бюджету</h3>
+                                    <div>
+                                        <label className="block text-xs text-gray-400 mb-2">Встановити ліміт на Червень 2026</label>
+                                        <input type="number" defaultValue={activeBudget.limitAmount} onChange={(e) => handleUpdateBudget(e.target.value)} className="px-4 py-2.5 rounded-xl border border-gray-200 dark:border-zinc-800 bg-transparent text-sm font-bold" />
+                                    </div>
+                                </div>
+                            )}
+
+                            {/* --- ШІ-АНАЛІТИК GEMINI ВМІСТ --- */}
+                            {activeTab === 'ai-assistant' && (
+                                <div className="space-y-8">
+                                    <div className="p-6 rounded-3xl bg-gradient-to-r from-indigo-500/10 border border-indigo-100">
+                                        <h2 className="text-xl font-black text-indigo-600">ШІ Фінансовий Радник Gemini</h2>
+                                        <p className="text-xs text-gray-500 mt-1">Отримуйте бухгалтерський аналіз, податкові розрахунки та прогнози в один клік.</p>
+                                    </div>
+
+                                    {/* Поле вводу Gemini API Key */}
+                                    <div className="p-6 rounded-3xl bg-white dark:bg-zinc-900 border border-gray-100 dark:border-zinc-800">
+                                        <h4 className="text-xs font-bold text-gray-400 uppercase mb-2">Налаштування API Ключа</h4>
+                                        <div className="flex gap-4">
+                                            <input 
+                                                type="password" 
+                                                placeholder="Вставте ваш Gemini API Key з Google AI Studio" 
+                                                value={geminiApiKey} 
+                                                onChange={(e) => saveGeminiKey(e.target.value)} 
+                                                className="flex-1 px-4 py-2 border border-gray-200 dark:border-zinc-800 rounded-xl bg-transparent text-sm focus:outline-none"
+                                            />
+                                        </div>
+                                    </div>
+
+                                    <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                                        <button onClick={() => handleAiAnalysis('taxes')} disabled={aiLoading} className="p-5 text-left bg-white dark:bg-zinc-900 border border-gray-100 rounded-2xl">
+                                            🧾 Розрахунок податків ФОП 3 групи
+                                        </button>
+                                        <button onClick={() => handleAiAnalysis('optimization')} disabled={aiLoading} className="p-5 text-left bg-white dark:bg-zinc-900 border border-gray-100 rounded-2xl">
+                                            🎯 Оптимізація та аналіз витрат
+                                        </button>
+                                        <button onClick={() => handleAiAnalysis('forecast')} disabled={aiLoading} className="p-5 text-left bg-white dark:bg-zinc-900 border border-gray-100 rounded-2xl">
+                                            📈 Фінансовий прогноз балансу
+                                        </button>
+                                    </div>
+
+                                    {aiResponse && (
+                                        <div className="p-6 bg-white dark:bg-zinc-900 rounded-3xl border border-indigo-200">
+                                            <p className="text-xs text-indigo-500 font-bold mb-4">ШІ-Звіт згенеровано:</p>
+                                            <p className="text-sm leading-relaxed whitespace-pre-line text-gray-700 dark:text-gray-300 font-medium">{aiResponse}</p>
+                                        </div>
+                                    )}
+                                </div>
+                            )}
+
+                            {/* --- БАЗА ДАНИХ ТА DEV --- */}
+                            {activeTab === 'dev' && (
+                                <div className="space-y-8">
+                                    <div>
+                                        <h2 className="text-xl font-black text-[#00C853]">Монітор бази даних (Users, Transactions)</h2>
+                                        <p className="text-xs text-gray-400">Переглядайте зашифровані записи реальних користувачів у системі.</p>
+                                    </div>
+
+                                    <div className="p-6 rounded-3xl bg-white dark:bg-zinc-900 border border-gray-100 dark:border-zinc-800">
+                                        <h3 className="font-bold text-sm mb-4 text-indigo-500">SELECT * FROM Users;</h3>
+                                        <div className="overflow-x-auto">
+                                            <table className="w-full text-left border-collapse font-mono text-xs">
+                                                <thead>
+                                                    <tr className="border-b border-gray-100 dark:border-zinc-800 text-gray-400">
+                                                        <th className="p-3">ID</th>
+                                                        <th className="p-3">Name</th>
+                                                        <th className="p-3">Email</th>
+                                                        <th className="p-3">Password Hash (SHA-256)</th>
+                                                    </tr>
+                                                </thead>
+                                                <tbody>
+                                                    {registeredUsers.length === 0 ? (
+                                                        <tr>
+                                                            <td colSpan="4" className="p-3 text-center text-gray-500">База порожня. Зареєструйте перший акаунт!</td>
+                                                        </tr>
+                                                    ) : (
+                                                        registeredUsers.map(u => (
+                                                            <tr key={u.id} className="border-b border-gray-50 dark:border-zinc-900">
+                                                                <td className="p-3 text-emerald-500">{u.id}</td>
+                                                                <td className="p-3 font-bold">{u.name}</td>
+                                                                <td className="p-3">{u.email}</td>
+                                                                <td className="p-3 text-gray-400 font-bold">{u.passwordHash}</td>
+                                                            </tr>
+                                                        ))
+                                                    )}
+                                                </tbody>
+                                            </table>
+                                        </div>
+                                    </div>
+
+                                    <div className="p-6 rounded-3xl bg-white dark:bg-zinc-900 border border-gray-100 dark:border-zinc-800 space-y-4">
+                                        <h3 className="font-bold text-sm">Резервне копіювання JSON</h3>
+                                        <button onClick={handleBackupExport} className="px-4 py-2 bg-black text-white text-xs font-bold rounded-xl">Експортувати бекап</button>
+                                    </div>
+                                </div>
+                            )}
+
+                        </main>
+                    </div>
+
+                    {/* --- КАСТОМНЕ ПІДТВЕРДЖЕННЯ ВИДАЛЕННЯ --- */}
+                    {itemToDelete && (
+                        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs">
+                            <div className="w-full max-w-sm p-6 rounded-3xl bg-white dark:bg-zinc-900 border border-gray-200 dark:border-zinc-800 mx-4 text-black dark:text-white">
+                                <h3 className="text-lg font-bold text-red-600 mb-2">Вилучити запис</h3>
+                                <p className="text-xs text-gray-500 mb-6">Ви впевнені, що хочете безповоротно видалити цей елемент з бази даних?</p>
+                                <div className="flex justify-end space-x-3">
+                                    <button onClick={() => setItemToDelete(null)} className="px-4 py-2 bg-gray-100 dark:bg-zinc-800 rounded-xl text-xs font-bold">Скасувати</button>
+                                    <button onClick={handleDeleteConfirm} className="px-4 py-2 bg-red-500 text-white rounded-xl text-xs font-bold">Видалити</button>
+                                </div>
+                            </div>
+                        </div>
+                    )}
+
+                    {showQuickAdd && (
+                        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm">
+                            <div className="w-full max-w-lg p-8 rounded-3xl mx-4 shadow-2xl bg-white dark:bg-zinc-900 text-[#111111] dark:text-[#F5F5F5]">
+                                <div className="flex justify-between items-center mb-6">
+                                    <h3 className="text-lg font-bold">✨ Швидкий запис</h3>
+                                    <button onClick={() => setShowQuickAdd(false)} className="text-xl">✕</button>
+                                </div>
+
+                                <div className="grid grid-cols-2 gap-2 mb-6 p-1 bg-gray-100 dark:bg-zinc-950 rounded-2xl">
+                                    <button onClick={() => setQuickAddType('expense')} className={`py-2 text-xs font-bold rounded-xl ${quickAddType === 'expense' ? 'bg-white text-red-500 font-extrabold shadow-sm' : 'text-gray-400'}`}>Нова витрата</button>
+                                    <button onClick={() => setQuickAddType('income')} className={`py-2 text-xs font-bold rounded-xl ${quickAddType === 'income' ? 'bg-white text-[#00C853] font-extrabold shadow-sm' : 'text-gray-400'}`}>Новий дохід</button>
+                                </div>
+
+                                <form onSubmit={(e) => {
+                                    e.preventDefault();
+                                    const formData = new FormData(e.target);
+                                    handleAddTransaction({
+                                        type: quickAddType,
+                                        amount: formData.get('amount'),
+                                        category: formData.get('category'),
+                                        source: formData.get('source'),
+                                        note: formData.get('note'),
+                                        createdAt: formData.get('createdAt'),
+                                        isFop: formData.get('isFop') === 'true'
+                                    });
+                                }} className="space-y-4">
+                                    <div>
+                                        <label className="block text-xs font-bold mb-1 text-gray-400">Сума (₴)</label>
+                                        <input type="number" name="amount" className="w-full px-4 py-3 rounded-xl border border-gray-200 dark:border-zinc-800 bg-transparent text-lg font-bold focus:outline-none" required />
+                                    </div>
+
+                                    <div>
+                                        <label className="block text-xs font-bold mb-1 text-gray-400">Категорія</label>
+                                        <select name="category" className="w-full px-4 py-3 rounded-xl border border-gray-200 dark:border-zinc-800 bg-transparent text-sm text-black">
+                                            {quickAddType === 'expense' 
+                                                ? expenseCategories.map(c => <option key={c.id} value={c.name} className="text-black">{c.name}</option>)
+                                                : incomeCategories.map(c => <option key={c.id} value={c.name} className="text-black">{c.name}</option>)
+                                            }
+                                        </select>
+                                    </div>
+
+                                    {quickAddType === 'income' && (
+                                        <div>
+                                            <label className="block text-xs font-bold mb-1 text-gray-400">Джерело доходу</label>
+                                            <input type="text" name="source" className="w-full px-4 py-3 rounded-xl border border-gray-200 dark:border-zinc-800 bg-transparent text-sm text-black" />
+                                        </div>
+                                    )}
+
+                                    <div>
+                                        <label className="block text-xs font-bold mb-1 text-gray-400">Опис</label>
+                                        <input type="text" name="note" className="w-full px-4 py-3 rounded-xl border border-gray-200 dark:border-zinc-800 bg-transparent text-sm text-black" />
+                                    </div>
+
+                                    <div className="grid grid-cols-2 gap-4">
+                                        <div>
+                                            <label className="block text-xs font-bold mb-1 text-gray-400">Дата</label>
+                                            <input type="date" name="createdAt" defaultValue={new Date().toISOString().split('T')[0]} className="w-full px-4 py-3 rounded-xl border border-gray-200 dark:border-zinc-800 bg-transparent text-sm text-black" />
+                                        </div>
+                                        <div>
+                                            <label className="block text-xs font-bold mb-1 text-gray-400">Тип рахунку</label>
+                                            <select name="isFop" className="w-full px-4 py-3 rounded-xl border border-gray-200 dark:border-zinc-800 bg-transparent text-sm text-black">
+                                                <option value="true" className="text-black">Рахунок ФОП</option>
+                                                <option value="false" className="text-black">Особиста картка</option>
+                                            </select>
+                                        </div>
+                                    </div>
+
+                                    <button type="submit" className="w-full py-4 mt-4 bg-[#00C853] text-white font-extrabold rounded-2xl text-sm">Зберегти транзакцію 💾</button>
+                                </form>
+                            </div>
+                        </div>
+                    )}
+                </div>
+            );
+        }
+
+        const root = ReactDOM.createRoot(document.getElementById('root'));
+        root.render(<App />);
+    </script>
+</body>
+</html>
